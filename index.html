@@ -2693,7 +2693,7 @@
 
                             <div class="nl-field">
                                 <input id="signup-password" type="password" placeholder=" " autocomplete="new-password" required>
-                                <label for="signup-password">Password (min. 8 characters)</label>
+                                <label for="signup-password">Password (min. 6 characters)</label>
                                 <button type="button" class="nl-eye" onclick="nlTogglePass('signup-password', this)" aria-label="Show password">
                                     <svg class="nl-eye-open" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                                     <svg class="nl-eye-closed" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.9 17.9A10.6 10.6 0 0 1 12 19c-6.4 0-10-7-10-7a18 18 0 0 1 4.1-4.9M9.9 5.2A9.7 9.7 0 0 1 12 5c6.4 0 10 7 10 7a18 18 0 0 1-2.2 3.2M1 1l22 22"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
@@ -2748,6 +2748,7 @@
       <a class="nav-item" data-page="logout" onclick="logout()"><i class="fas fa-right-from-bracket"></i><span>Logout</span></a>
       <a class="nav-item" onclick="router('home')"><i class="fas fa-globe"></i><span>Back to Website</span></a>
       <a class="nav-item" onclick="router('creative-hub')"><i class="fas fa-wand-magic-sparkles"></i><span>Creative Hub</span></a>
+      <a class="nav-item admin hidden" data-page="admin" onclick="navigate('admin')"><i class="fas fa-flask"></i><span>Admin Demo</span></a>
     </nav>
     <div class="sidebar-footer">
       <div class="premium-card">
@@ -3052,6 +3053,8 @@
    ============================================================ */
 
 let state = null;
+const ADMIN_DEMO = false; // true shows the Admin Demo panel. Keep false on the live site: it lets anyone verify payments.
+const STORAGE_KEY = 'ebg_state_v1';
 const SERVICE_CATEGORIES = [
   'Logo Design','Brand Identity','Poster and Flyer Design','Social Media Graphics',
   'Website Design','Video Editing','Lyric Video Production','Motion Graphics and Animation',
@@ -3115,6 +3118,17 @@ function confirmDialog(title,msg,cb){
     <button class="btn btn-gold" onclick="confirmYes()">Confirm</button></div></div>`);
 }
 function confirmYes(){ const cb=_confirmCb; _confirmCb=null; closeModal(); if(cb)cb(); }
+function saveState(){
+  try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+  catch(e){ console.warn('Storage error',e); }
+}
+async function hashPassword(pw){
+  if(window.crypto?.subtle){
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pw));
+    return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  return btoa(unescape(encodeURIComponent(pw)));
+}
 function readFile(file){
   return new Promise(resolve=>{
     if(!file) return resolve(null);
@@ -3127,52 +3141,182 @@ function readFile(file){
     r.readAsDataURL(file);
   });
 }
+function svgDataUrl(title,sub,c1='#f5b800',c2='#6b4e00'){
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs>
+    <rect width="600" height="400" fill="#090909"/>
+    <rect x="18" y="18" width="564" height="364" rx="18" fill="url(#g)" opacity=".92"/>
+    <rect x="18" y="18" width="564" height="364" rx="18" fill="none" stroke="#f5b800" stroke-width="3" opacity=".5"/>
+    <text x="300" y="175" font-family="Arial" font-size="34" font-weight="bold" fill="#0a0a0a" text-anchor="middle">${title}</text>
+    <text x="300" y="225" font-family="Arial" font-size="17" fill="#fff" text-anchor="middle">${sub}</text>
+    <text x="300" y="345" font-family="Arial" font-size="13" letter-spacing="2" fill="#f5b800" text-anchor="middle">EBELTECHS GRAPHIX</text>
+  </svg>`;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
 
-/* ---------- SERVER CONNECTION ---------- */
-const saveState = () => {};   // the server is the source of truth
-async function api(url, body){
-  const r = await fetch(url, body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
-  const out = await r.json().catch(()=>({}));
-  if(!r.ok){
-    if(r.status===401){ state=null; forgetCustomer(); router('login'); }
-    throw new Error(out.error || 'Could not reach the server.');
-  }
-  return out;
+/* ---------- SEED DATA ---------- */
+function buildTimeline(status,base){
+  const map = {'Pending Review':1,'Awaiting Quotation':2,'Awaiting Customer Approval':3,
+    'In Progress':5,'Under Revision':7,'Completed':10,'Cancelled':1};
+  const done = map[status] || 1;
+  return TIMELINE_STEPS.map((step,i)=>({
+    step, done: i<done, date: i<done ? (base || now()) + i*day*0.4 : null
+  }));
 }
-/** Run a change on the server; show the error if it fails. */
-async function send(url, body){
-  try{ return await api(url, body || {}); }
-  catch(e){ toast(e.message,'error'); return null; }
-}
-async function refresh(){
-  const d = await api('/api/state');
-  const ui = state || {currentPage:'dashboard',projectFilter:'all',searchQuery:'',currentTrackProjectId:null,
-    currentMessageProject:'general',currentFileCategory:'All',prefillCategory:null};
-  if(state && state.session.userId !== d.user.id){ state=null; return refresh(); }
-  state = {...ui, users:[d.user], session:{userId:d.user.id}, mpesa:d.mpesa, projects:d.projects, quotations:d.quotations,
-    payments:d.payments, messages:d.messages, notifications:d.notifications, files:d.files};
-}
-function fileData(file){
-  return new Promise((resolve,reject)=>{
-    if(file.size > 5*1024*1024) return reject(new Error(file.name+' is larger than 5 MB.'));
-    const r = new FileReader();
-    r.onload = () => resolve({name:file.name,dataUrl:r.result});
-    r.onerror = () => reject(new Error('Could not read '+file.name));
-    r.readAsDataURL(file);
+async function seedState(){
+  const pwHash = await hashPassword('password123');
+  const T = now();
+  const user = {
+    id:'u1', name:'Ebeltravour Okello', email:'ebeltravour@gmail.com',
+    phone:'+254 758 992 636', company:'', avatar:null, passwordHash:pwHash, role:'customer',
+    notifPrefs:{email:true,sms:true,push:true}, billing:{address:'',city:'',country:'Kenya'},
+    twoFactor:false
+  };
+  const mkProject = (id,title,category,status,daysAgo,designer,extra={}) => {
+    const createdAt = T - daysAgo*day;
+    return {
+      id, ref:'EBG-2025-'+id.slice(1).padStart(3,'0'), userId:'u1', title, category,
+      description: extra.description || `Professional ${category.toLowerCase()} service for ${title}.`,
+      specs: extra.specs || 'High-resolution deliverables, editable source files and brand-ready exports.',
+      colors: extra.colors || 'Black & Gold', dimensions: extra.dimensions || 'As per brief',
+      deadline: extra.deadline || T + 10*day, budget: extra.budget || 'KSh 10,000 - 50,000',
+      instructions: extra.instructions || 'Please follow the provided brand guidelines.',
+      status, progress: statusProgress(status), designer: designer || 'Unassigned',
+      createdAt, expectedDelivery: createdAt + 14*day,
+      timeline: buildTimeline(status,createdAt), files: [], revisionRequests: [],
+      quotationId: extra.quotationId || null
+    };
+  };
+  const projects = [
+    mkProject('p1','Music Logo Design','Logo Design','Completed',12,'James K.',{quotationId:'q2'}),
+    mkProject('p2','Church Flyer','Poster and Flyer Design','In Progress',6,'Faith W.',{quotationId:'q3'}),
+    mkProject('p3','T-Shirt Design','T-shirt and Merchandise Design','Completed',20,'James K.',{quotationId:'q4'}),
+    mkProject('p4','Social Media Post','Social Media Graphics','Completed',9,'Faith W.',{quotationId:'q5'}),
+    mkProject('p5','Brand Identity Pack','Brand Identity','Awaiting Customer Approval',4,'Unassigned',{quotationId:'q1'}),
+    mkProject('p6','Lyric Video','Lyric Video Production','In Progress',3,'Brian O.'),
+    mkProject('p7','Motion Graphics Intro','Motion Graphics and Animation','In Progress',2,'Faith W.'),
+    mkProject('p8','Website Landing Page','Website Design','Completed',30,'James K.'),
+    mkProject('p9','Advertising Banner','Advertising Design','Completed',15,'Brian O.'),
+    mkProject('p10','Poster Design','Poster and Flyer Design','Under Revision',7,'Faith W.',{quotationId:'q6'}),
+    mkProject('p11','Business Card','Brand Identity','Awaiting Quotation',1,'Unassigned'),
+    mkProject('p12','Podcast Cover','Other Creative Services','Pending Review',0.5,'Unassigned')
+  ];
+  const mkQ = (id,num,projectId,total,issuedDaysAgo,expiryDaysFromNow,status,desc) => ({
+    id, number:num, projectId, userId:'u1',
+    items:[{desc,qty:1,rate:total,amount:total}],
+    total, issuedDate:T - issuedDaysAgo*day, expiryDate:T + expiryDaysFromNow*day,
+    terms:'50% deposit upon approval, 50% upon final delivery.',
+    status
   });
+  const quotations = [
+    mkQ('q1','EBG-Q-2025-001','p5',45000,2,12,'pending','Brand Identity Pack – Logo, Colour Palette, Typography & Brand Guidelines'),
+    mkQ('q2','EBG-Q-2025-002','p1',15000,10,-1,'accepted','Music Logo Design – Concept, 3 Revisions & Final Files'),
+    mkQ('q3','EBG-Q-2025-003','p2',25000,5,9,'accepted','Church Flyer Design – Print & Digital Versions'),
+    mkQ('q4','EBG-Q-2025-004','p3',18000,18,-4,'accepted','T-Shirt Design – Front & Back Print Ready'),
+    mkQ('q5','EBG-Q-2025-005','p4',12000,8,-1,'accepted','Social Media Post – 3 Variations'),
+    mkQ('q6','EBG-Q-2025-006','p10',20000,6,8,'accepted','Poster Design – A2 Print & Social Media Exports')
+  ];
+  const mkPay = (id,projectId,amount,status,daysAgo,receiptNo) => ({
+    id, ref:'PAY-'+id.slice(3).toUpperCase(), projectId, userId:'u1', amount,
+    method:'M-Pesa', phone:'+254 758 992 636', status,
+    createdAt:T - daysAgo*day, verifiedAt: status==='verified' ? T - daysAgo*day + 3600000 : null,
+    receiptNo: receiptNo || null
+  });
+  const payments = [
+    mkPay('pay1','p1',15000,'verified',9,'RCPT-001'),
+    mkPay('pay2','p3',18000,'verified',17,'RCPT-002'),
+    mkPay('pay3','p4',12000,'verified',7,'RCPT-003'),
+    mkPay('pay4','p2',10000,'verified',4,'RCPT-004'),
+    mkPay('pay5','p2',5000,'pending_verification',1,null),
+    mkPay('pay6','p10',20000,'verified',6,'RCPT-005')
+  ];
+  const mkMsg = (id,projectId,sender,text,daysAgo,readByCustomer=true,attachments=[]) => ({
+    id, projectId, userId:'u1', sender, text, attachments,
+    timestamp:T - daysAgo*day, status: sender==='customer'?'delivered':'delivered', readByCustomer
+  });
+  const messages = [
+    mkMsg('m1','p2','admin',"Hi Ebeltravour, your church flyer is in progress. We'll share previews soon.",1,false),
+    mkMsg('m2','p2','customer','Thanks! Please use the blue and gold theme.',0.9,true),
+    mkMsg('m3','p1','admin','Your TRAVX Music logo files are ready for download.',5,true),
+    mkMsg('m4',null,'admin','Welcome to EBELTECHS GRAPHIX! Need help? Message us anytime.',2,false),
+    mkMsg('m5','p10','customer','Please revise the poster to include our church address.',2,true),
+    mkMsg('m6','p5','admin','A quotation is ready for your Brand Identity Pack. Please review it.',0.5,false)
+  ];
+  const mkNotif = (id,type,title,msg,projectId,read,daysAgo) => ({
+    id, userId:'u1', type, title, message:msg, projectId, read, createdAt:T - daysAgo*day
+  });
+  const notifications = [
+    mkNotif('n1','project','Project Submitted','Your request "Podcast Cover" has been received and is pending review.','p12',false,0.4),
+    mkNotif('n2','quotation','Quotation Available','A quotation for "Brand Identity Pack" is ready for your approval.','p5',false,1.5),
+    mkNotif('n3','payment','Payment Reminder','You have an outstanding balance on "Church Flyer".','p2',false,1),
+    mkNotif('n4','status','Project Status Updated','"Church Flyer" is now In Progress.','p2',false,2),
+    mkNotif('n5','message','New Message from Design Team','Faith W. sent you a message about "Church Flyer".','p2',false,1),
+    mkNotif('n6','file','Final Design Available','Final files for "TRAVX Music Logo" are ready for download.','p1',true,5),
+    mkNotif('n7','revision','Revision Update','Your revision request for "Poster Design" has been received.','p10',true,2)
+  ];
+  const mkFile = (id,projectId,name,category,title,sub,daysAgo) => ({
+    id, projectId, userId:'u1', name, category, type:'image/svg+xml', size:42000,
+    dataUrl: svgDataUrl(title,sub), uploadedAt:T - daysAgo*day
+  });
+  const files = [
+    mkFile('f1','p1','TRAVX_Music_Logo_Final.svg','Final Deliverables','TRAVX MUSIC','Final Logo'),
+    mkFile('f2','p1','TRAVX_Music_Logo_Preview.svg','Design Previews','TRAVX MUSIC','Preview v2'),
+    mkFile('f3','p2','Church_Flyer_Draft_v1.svg','Work in Progress','NEWLIFE SDA','Flyer Draft'),
+    mkFile('f4','p2','Church_Reference_Concept.svg','Uploaded References','REFERENCE','Concept Brief'),
+    mkFile('f5','p3','TShirt_Mockup.svg','Approved Designs','EBELTECHS','T-Shirt Mockup'),
+    mkFile('f6','p10','Poster_Revision_v2.svg','Work in Progress','POSTER','Revision v2'),
+    mkFile('f7','p8','Website_Landing_Final.svg','Final Deliverables','LANDING PAGE','Final Design'),
+    mkFile('f8',null,'Brand_Guidelines_Reference.svg','Uploaded References','BRAND GUIDE','Reference Material')
+  ];
+  return {
+    users:[user], session:{userId:'u1',loggedIn:true},
+    projects, quotations, payments, messages, notifications, files,
+    tickets:[], activityLog:[],
+    currentPage:'dashboard', projectFilter:'all', searchQuery:'',
+    currentTrackProjectId:null, currentMessageProject:'general',
+    adminSelectedProjectId:'p2', prefillCategory:null
+  };
 }
-async function pickFile(input){
-  return input?.files?.[0] ? fileData(input.files[0]) : null;
+
+/* ---------- SITE BRIDGE: the website's neon login is the only login ---------- */
+const siteUsers = () => { try{ return JSON.parse(localStorage.getItem('ebeltechs_users')) || []; }catch(e){ return []; } };
+let ready = null;
+async function init(){
+  try{ state = JSON.parse(localStorage.getItem(STORAGE_KEY)); }catch(e){ state = null; }
+  if(!state || !state.users){
+    state = await seedState();
+    state.session = null;
+  }
+  $('#modalRoot').addEventListener('click',e=>{ if(e.target.id==='modalRoot') closeModal(); });
 }
-let bound = false;
 async function open_(){
-  if(!bound){ bound = true; $('#modalRoot').addEventListener('click',e=>{ if(e.target.id==='modalRoot') closeModal(); }); }
-  state = null;
-  try{ await refresh(); }catch(e){ toast(e.message,'error'); return; }
-  closeModal(); renderTopbar(); navigate('dashboard');
+  await (ready = ready || init());
+  const email = (localStorage.getItem('ebeltechs_customer_email')||'').toLowerCase();
+  const account = siteUsers().find(u=>(u.email||'').toLowerCase()===email);
+  if(!account){ logoutCustomer(); router('login'); return; }
+  let user = state.users.find(u=>u.email.toLowerCase()===email);
+  if(!user){
+    user = { id:uid('u'), name:account.name, email:account.email, phone:'', company:'', avatar:null,
+      role:'customer', notifPrefs:{email:true,sms:true,push:true},
+      billing:{address:'',city:'',country:'Kenya'}, twoFactor:false };
+    state.users.push(user);
+  }
+  const switched = state.session?.userId !== user.id;
+  if(switched){
+    Object.assign(state,{currentPage:'dashboard',projectFilter:'all',searchQuery:'',currentTrackProjectId:null,
+      currentMessageProject:'general',currentFileCategory:'All',prefillCategory:null});
+  }
+  state.session = {userId:user.id,loggedIn:true};
+  saveState(); renderTopbar(); closeModal();
+  let page = state.currentPage || 'dashboard';
+  if(page==='admin' && !ADMIN_DEMO) page='dashboard';
+  $('#workspace .nav-item.admin').classList.toggle('hidden',!ADMIN_DEMO);
+  navigate(page, state.currentParam);
 }
 function logout(){
-  confirmDialog('Confirm Logout','Are you sure you want to log out?',()=>{ state=null; logoutCustomer(); });
+  confirmDialog('Confirm Logout','Are you sure you want to log out?',()=>{
+    state.session = null; saveState(); logoutCustomer();
+  });
 }
 
 /* ---------- NAVIGATION ---------- */
@@ -3189,21 +3333,26 @@ const PAGES = {
   revision: renderRevision,
   notifications: renderNotifications,
   profile: renderProfile,
-  support: renderSupport
+  support: renderSupport,
+  admin: renderAdmin
 };
 function navigate(page,param){
-  if(!state?.session?.userId) return;
-  if(!PAGES[page]) page='dashboard';
+  if(!state.session?.userId) return;
+  if(page==='admin' && !ADMIN_DEMO) page='dashboard';
   state.currentPage = page;
   state.currentParam = param;
-  const active = page==='track' ? 'projects' : page;
-  $$('#workspace .nav-item').forEach(el=>el.classList.toggle('active',el.dataset.page===active));
-  $('#content').innerHTML = '<div class="loading"><i class="fas fa-spinner fa-spin"></i> Loading...</div>';
-  refresh().catch(e=>toast(e.message,'error')).then(()=>{
-    if(!state || state.currentPage!==page) return;
-    renderTopbar(); PAGES[page](state.currentParam); updateBadges();
-    window.scrollTo({top:0}); closeSidebar();
-  });
+  let activePage = page;
+  if(page==='track') activePage='projects';
+  $$('.nav-item').forEach(el=>el.classList.toggle('active',el.dataset.page===activePage));
+  const content = $('#content');
+  content.innerHTML = '<div class="loading"><i class="fas fa-spinner fa-spin"></i> Loading...</div>';
+  setTimeout(()=>{
+    const fn = PAGES[page];
+    if(fn) fn(param); else renderDashboard();
+    updateBadges();
+    window.scrollTo({top:0});
+    closeSidebar();
+  },120);
 }
 function toggleSidebar(){ $('#sidebar').classList.toggle('open'); }
 function closeSidebar(){ if(window.innerWidth<=1100) $('#sidebar').classList.remove('open'); }
@@ -3472,20 +3621,43 @@ function renderNewProject(){
 }
 async function submitNewProject(e){
   e.preventDefault();
-  const u = currentUser(), button = e.target.querySelector('[type=submit]');
-  button.disabled = true;
-  try{
-    const picked = [...($('#np-files').files||[])].slice(0,5);
-    const files = await Promise.all(picked.map(fileData));
-    const out = await api('/api/projects',{
-      title:$('#np-title').value, category:$('#np-category').value, description:$('#np-desc').value,
-      specs:$('#np-specs').value, colors:$('#np-colors').value, dimensions:$('#np-dimensions').value,
-      deadline:$('#np-deadline').value ? new Date($('#np-deadline').value).getTime() : null,
-      budget:$('#np-budget').value, instructions:$('#np-instructions').value, files });
-    toast('Project submitted. Reference: '+out.project.ref);
-    if(!out.emailed) emailProject(out.project, u, picked.map(f=>f.name));
-    navigate('track',out.project.id);
-  }catch(err){ toast(err.message,'error'); button.disabled = false; }
+  const u = currentUser();
+  const title = $('#np-title').value.trim();
+  const category = $('#np-category').value;
+  const desc = $('#np-desc').value.trim();
+  if(!title || !category || !desc){ toast('Please fill in all required fields.','error'); return; }
+  const count = state.projects.filter(p=>p.userId===u.id).length + 1;
+  const year = new Date().getFullYear();
+  const id = uid('p');
+  const project = {
+    id, ref:`EBG-${year}-${String(count).padStart(3,'0')}`, userId:u.id, title, category,
+    description: desc, specs: $('#np-specs').value.trim(), colors: $('#np-colors').value.trim(),
+    dimensions: $('#np-dimensions').value.trim(),
+    deadline: $('#np-deadline').value ? new Date($('#np-deadline').value).getTime() : now()+10*day,
+    budget: $('#np-budget').value, instructions: $('#np-instructions').value.trim(),
+    status:'Pending Review', progress:5, designer:'Unassigned', createdAt:now(),
+    expectedDelivery: now()+14*day, timeline: buildTimeline('Pending Review', now()),
+    files: [], revisionRequests: [], quotationId:null
+  };
+  const fileInput = $('#np-files');
+  if(fileInput.files?.length){
+    for(const f of fileInput.files){
+      const data = await readFile(f);
+      if(data){
+        state.files.push({
+          id:uid('f'), projectId:id, userId:u.id, name:data.name, category:'Uploaded References',
+          type:data.type, size:data.size, dataUrl:data.dataUrl, uploadedAt:now()
+        });
+      }
+    }
+  }
+  state.projects.push(project);
+  addNotification(u.id,'project','Project Submitted',`Your project "${title}" has been received and is pending review.`,id);
+  addActivity('Project submitted: '+title);
+  saveState();
+  toast('Project saved. Reference: '+project.ref);
+  emailProject(project, u, [...(fileInput.files||[])].map(f=>f.name));
+  navigate('track',id);
 }
 
 async function emailProject(p,u,fileNames){
@@ -3501,8 +3673,13 @@ async function emailProject(p,u,fileNames){
         files: fileNames.length ? fileNames.join(', ')+' (not attached: ask the client to send them)' : 'None'
       })
     });
-    if(!res.ok) console.warn('Project email not sent');
-  }catch(e){ console.warn('Project email not sent',e); }
+    const data = await res.json();
+    if(!res.ok || String(data.success)!=='true') throw new Error(data.message||'Send failed');
+    toast('Your project has been emailed to our team.');
+  }catch(e){
+    console.warn('Project email failed',e);
+    toast('Saved here, but the email to our team failed. Please contact us on WhatsApp with reference '+p.ref+'.','error');
+  }
 }
 
 /* ---------- MY PROJECTS ---------- */
@@ -3582,7 +3759,11 @@ function projectCardFullHtml(p){
 }
 
 /* ---------- TRACK PROJECT ---------- */
-function ensureTimeline(p){ p.timeline = p.timeline || []; }
+function ensureTimeline(p){
+  if(!p.timeline || p.timeline.length < TIMELINE_STEPS.length){
+    p.timeline = buildTimeline(p.status, p.createdAt);
+  }
+}
 function renderTrack(projectId){
   const u = currentUser();
   let p = projectId ? state.projects.find(x=>x.id===projectId && x.userId===u.id) : null;
@@ -3783,13 +3964,30 @@ function downloadQuotationPDF(qid){
   toast('Quotation PDF downloaded.');
 }
 function acceptQuotation(qid){
-  confirmDialog('Accept Quotation','By accepting this quotation you authorise EBELTECHS GRAPHIX to proceed with the project. Continue?',async()=>{
-    if(await send(`/api/quotations/${qid}/accept`)){ toast('Quotation accepted.'); navigate('quotations'); }
+  confirmDialog('Accept Quotation','By accepting this quotation you authorise EBELTECHS GRAPHIX to proceed with the project. Continue?',()=>{
+    const q = state.quotations.find(x=>x.id===qid); if(!q) return;
+    const p = state.projects.find(x=>x.id===q.projectId);
+    q.status = 'accepted';
+    if(p){
+      p.status = 'In Progress'; p.progress = 40; ensureTimeline(p);
+      const done = 5;
+      p.timeline = TIMELINE_STEPS.map((s,i)=>({step:s,done:i<done,date:i<done?(p.timeline[i]?.date||now()):null}));
+      addNotification(p.userId,'status','Quotation Accepted',`You accepted quotation ${q.number}. Project "${p.title}" is now In Progress.`,p.id);
+    }
+    addActivity('Quotation accepted: '+q.number);
+    saveState(); updateBadges(); renderQuotations();
+    toast('Quotation accepted. The design team has been notified.');
   });
 }
 function declineQuotation(qid){
-  confirmDialog('Decline Quotation','Are you sure you want to decline this quotation?',async()=>{
-    if(await send(`/api/quotations/${qid}/decline`)){ toast('Quotation declined.'); navigate('quotations'); }
+  confirmDialog('Decline Quotation','Are you sure you want to decline this quotation?',()=>{
+    const q = state.quotations.find(x=>x.id===qid); if(!q) return;
+    q.status = 'declined';
+    const p = state.projects.find(x=>x.id===q.projectId);
+    if(p){ p.status='Cancelled'; p.progress=0; ensureTimeline(p); }
+    addNotification(q.userId,'status','Quotation Declined',`You declined quotation ${q.number}.`,q.projectId);
+    saveState(); updateBadges(); renderQuotations();
+    toast('Quotation declined.');
   });
 }
 function requestClarification(qid){
@@ -3802,11 +4000,13 @@ function requestClarification(qid){
     <button class="btn btn-gold" onclick="sendClarification('${q.id}')"><i class="fas fa-paper-plane"></i> Send Request</button></div>
   </div>`);
 }
-async function sendClarification(qid){
+function sendClarification(qid){
   const q = state.quotations.find(x=>x.id===qid); if(!q) return;
   const text = $('#clarifyText').value.trim();
   if(!text){ toast('Please enter your question.','error'); return; }
-  if(await send('/api/messages',{projectId:q.projectId,text:`About quotation ${q.number}: ${text}`})){ closeModal(); toast('Question sent.'); }
+  addMessage(q.userId,q.projectId,'customer',text);
+  closeModal(); saveState(); updateBadges();
+  toast('Clarification request sent to the design team.');
 }
 
 /* ---------- PAYMENTS ---------- */
@@ -3825,7 +4025,7 @@ function getOutstandingTotal(){
 }
 function renderPayments(){
   const u = currentUser();
-  const quotes = state.quotations.filter(q=>q.userId===u.id && q.status==='accepted');
+  const quotes = state.quotations.filter(q=>q.userId===u.id && q.status!=='declined');
   const totalQuoted = quotes.reduce((s,q)=>s+q.total,0);
   const verified = state.payments.filter(p=>p.userId===u.id && p.status==='verified');
   const totalPaid = verified.reduce((s,p)=>s+p.amount,0);
@@ -3862,7 +4062,7 @@ function renderPayments(){
       </table></div>`:`<div class="empty-state"><i class="fas fa-credit-card"></i><h4>No payments yet</h4><p>Your verified payments will appear here.</p></div>`}
       <div style="font-size:10.5px;color:var(--muted);margin-top:16px;padding:12px;border:1px dashed #333;border-radius:10px">
         <i class="fas fa-shield-halved" style="color:var(--gold);margin-right:6px"></i>
-        Payments are only marked successful after administrator verification. A payment shows here as paid only after it is confirmed.
+        Payments are only marked successful after administrator verification. Automatic M-Pesa prompts are not yet available.
       </div>
     </div>
   `;
@@ -3893,7 +4093,7 @@ function openPaymentModal(){
     <div class="form-group"><label>M-Pesa Phone Number</label>
       <input class="form-control" id="payPhone" value="${escapeHtml(u.phone)}" placeholder="+254 7XX XXX XXX"></div>
     <div class="modal-actions"><button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-    <button class="btn btn-gold" onclick="submitPayment()"><i class="fas fa-paper-plane"></i> Pay Now</button></div>
+    <button class="btn btn-gold" onclick="submitPayment()"><i class="fas fa-paper-plane"></i> Record Payment</button></div>
   </div>`);
 }
 function updatePayAmount(){
@@ -3901,10 +4101,26 @@ function updatePayAmount(){
   const opt = sel.options[sel.selectedIndex];
   if(opt) $('#payAmount').value = opt.dataset.bal;
 }
-async function submitPayment(){
-  const out = await send('/api/payments',{projectId:$('#payProject').value, amount:Number($('#payAmount').value),
-    method:$('#payMethod').value, phone:$('#payPhone').value.trim()});
-  if(out){ closeModal(); toast(out.message); navigate('payments'); }
+function submitPayment(){
+  const u = currentUser();
+  const projectId = $('#payProject').value;
+  const amount = Number($('#payAmount').value);
+  const method = $('#payMethod').value;
+  const phone = $('#payPhone').value.trim();
+  const bal = projectBalance(projectId);
+  if(!amount || amount<=0){ toast('Enter a valid amount.','error'); return; }
+  if(amount > bal){ toast('Amount exceeds outstanding balance of '+fmtMoney(bal)+'.','error'); return; }
+  if(method==='M-Pesa' && !phone){ toast('Enter your M-Pesa phone number.','error'); return; }
+  const payment = {
+    id:uid('pay'), ref:'PAY-'+Date.now().toString().slice(-6), projectId, userId:u.id,
+    amount, method, phone, status:'pending_verification', createdAt:now(), verifiedAt:null, receiptNo:null
+  };
+  state.payments.push(payment);
+  addNotification(u.id,'payment','Payment Initiated',`Your ${method} payment of ${fmtMoney(amount)} is pending verification.`,projectId);
+  addActivity('Payment initiated: '+fmtMoney(amount));
+  saveState(); updateBadges(); closeModal();
+  toast('Payment recorded as pending. No M-Pesa prompt is sent yet, so please contact us to complete it.');
+  if(state.currentPage==='payments') renderPayments();
 }
 function downloadInvoiceModal(){
   const u = currentUser();
@@ -4010,7 +4226,7 @@ function renderMessages(projectId){
   // mark admin messages read for this conversation
   let changed = false;
   msgs.forEach(m=>{ if(m.sender==='admin' && !m.readByCustomer){ m.readByCustomer=true; changed=true; } });
-  if(changed){ updateBadges(); send('/api/messages/read',{projectId:active==='general'?null:active}); }
+  if(changed){ saveState(); updateBadges(); }
   const activeProject = state.projects.find(p=>p.id===active);
   $('#content').innerHTML = `
     <div class="card">
@@ -4058,18 +4274,33 @@ function previewAttachmentName(input){
   if(input.files?.[0]) el.textContent = 'Attachment ready: '+input.files[0].name;
   else el.textContent = '';
 }
-let sending = false;
 async function sendMessageFromUI(){
-  if(sending) return;
-  const text = $('#msgInput').value.trim(), input = $('#msgAttachment');
-  if(!text && !input.files?.[0]){ toast('Type a message or attach a file.','error'); return; }
+  const u = currentUser();
+  const input = $('#msgInput');
+  const text = input.value.trim();
+  const fileInput = $('#msgAttachment');
+  const file = fileInput?.files?.[0] || null;
+  if(!text && !file){ toast('Type a message or attach a file.','error'); return; }
   const active = state.currentMessageProject || 'general';
-  sending = true;
-  try{
-    await api('/api/messages',{projectId:active==='general'?null:active, text, file:await pickFile(input)});
-    await refresh(); renderMessages();
-  }catch(e){ toast(e.message,'error'); }
-  sending = false;
+  const projectId = active==='general'? null : active;
+  let attachments = [];
+  if(file){
+    const data = await readFile(file);
+    if(data) attachments = [{name:data.name,dataUrl:data.dataUrl,type:data.type}];
+  }
+  const msg = addMessage(u.id,projectId,'customer',text||'(Attachment)',attachments);
+  input.value = ''; if(fileInput) fileInput.value = '';
+  saveState(); updateBadges(); renderMessages();
+  setTimeout(()=>{
+    const m = state.messages.find(x=>x.id===msg.id);
+    if(m && m.status==='sent'){ m.status='delivered'; saveState(); if(state.currentPage==='messages') renderMessages(); }
+  },700);
+}
+function addMessage(userId,projectId,sender,text,attachments=[]){
+  const msg = {id:uid('m'),projectId,userId,sender,text,attachments,timestamp:now(),
+    status: sender==='customer'?'sent':'delivered', readByCustomer: sender==='admin'?false:true};
+  state.messages.push(msg);
+  return msg;
 }
 function downloadDataUrl(name,dataUrl){
   if(!dataUrl){ toast('File preview not available in this demo.','error'); return; }
@@ -4144,11 +4375,19 @@ function openUploadReferenceModal(){
   </div>`);
 }
 async function uploadReferenceFromModal(){
-  if(!$('#refFile').files?.[0]){ toast('Please choose a file to upload.','error'); return; }
-  try{
-    await api('/api/files',{projectId:$('#refProject').value||null, file:await pickFile($('#refFile'))});
-    closeModal(); toast('File uploaded.'); navigate('files');
-  }catch(e){ toast(e.message,'error'); }
+  const u = currentUser();
+  const projectId = $('#refProject').value || null;
+  const file = $('#refFile').files?.[0];
+  if(!file){ toast('Please choose a file to upload.','error'); return; }
+  const data = await readFile(file);
+  if(!data){ toast('Could not read file.','error'); return; }
+  state.files.push({
+    id:uid('f'), projectId, userId:u.id, name:data.name, category:'Uploaded References',
+    type:data.type, size:data.size, dataUrl:data.dataUrl, uploadedAt:now()
+  });
+  addNotification(u.id,'file','Reference Uploaded',`Your file "${data.name}" has been uploaded successfully.`,projectId);
+  saveState(); closeModal(); renderFiles();
+  toast('Reference material uploaded.');
 }
 
 /* ---------- REVISION ---------- */
@@ -4187,12 +4426,30 @@ function renderRevision(projectId){
 }
 async function submitRevision(e){
   e.preventDefault();
-  const id = $('#revProject').value;
-  try{
-    await api(`/api/projects/${id}/revisions`,{description:$('#revDesc').value, areas:$('#revAreas').value,
-      instructions:$('#revInstructions').value, file:await pickFile($('#revFile'))});
-    toast('Revision request submitted.'); navigate('track',id);
-  }catch(err){ toast(err.message,'error'); }
+  const u = currentUser();
+  const projectId = $('#revProject').value;
+  const desc = $('#revDesc').value.trim();
+  if(!projectId || !desc){ toast('Please select a project and describe the changes.','error'); return; }
+  const p = state.projects.find(x=>x.id===projectId && x.userId===u.id); if(!p) return;
+  const files = [];
+  const fileInput = $('#revFile');
+  if(fileInput.files?.[0]){
+    const data = await readFile(fileInput.files[0]);
+    if(data){ files.push({name:data.name,dataUrl:data.dataUrl,type:data.type});
+      state.files.push({id:uid('f'),projectId,userId:u.id,name:data.name,category:'Uploaded References',type:data.type,size:data.size,dataUrl:data.dataUrl,uploadedAt:now()});
+    }
+  }
+  const rev = {id:uid('r'),description:desc,areas:$('#revAreas').value.trim(),
+    instructions:$('#revInstructions').value.trim(),files,createdAt:now(),status:'pending'};
+  p.revisionRequests = p.revisionRequests || []; p.revisionRequests.push(rev);
+  p.status='Under Revision'; p.progress=75; ensureTimeline(p);
+  const done=7;
+  p.timeline = TIMELINE_STEPS.map((s,i)=>({step:s,done:i<done,date:i<done?(p.timeline[i]?.date||now()):null}));
+  addNotification(u.id,'revision','Revision Request Submitted',`Your revision request for "${p.title}" has been received.`,p.id);
+  addActivity('Revision requested: '+p.title);
+  saveState(); updateBadges();
+  toast('Revision request submitted. Project status updated to Under Revision.');
+  navigate('track',p.id);
 }
 
 /* ---------- NOTIFICATIONS ---------- */
@@ -4222,15 +4479,27 @@ function notifIcon(type){
   return {project:'fa-folder-plus',quotation:'fa-file-invoice-dollar',payment:'fa-credit-card',
     status:'fa-arrows-rotate',message:'fa-comment-dots',file:'fa-file-arrow-down',revision:'fa-rotate'}[type] || 'fa-bell';
 }
-async function markNotificationRead(id){
-  if(await send('/api/notifications/read',{id})) navigate('notifications');
+function markNotificationRead(id){
+  const n = state.notifications.find(x=>x.id===id); if(n) n.read=true;
+  saveState(); updateBadges(); renderNotifications();
 }
-async function markAllNotificationsRead(){
-  if(await send('/api/notifications/read',{})){ toast('All notifications marked as read.'); navigate('notifications'); }
+function markAllNotificationsRead(){
+  const u = currentUser();
+  state.notifications.filter(n=>n.userId===u.id).forEach(n=>n.read=true);
+  saveState(); updateBadges(); renderNotifications(); toast('All notifications marked as read.');
 }
-async function openNotification(nid,projectId){
-  await send('/api/notifications/read',{id:nid});
+function openNotification(nid,projectId){
+  markNotificationRead(nid);
   navigate('track',projectId);
+}
+function addNotification(userId,type,title,message,projectId=null){
+  state.notifications.push({id:uid('n'),userId,type,title,message,projectId,read:false,createdAt:now()});
+  updateBadges();
+}
+function addActivity(text){
+  state.activityLog = state.activityLog || [];
+  state.activityLog.push({text,time:now()});
+  if(state.activityLog.length>200) state.activityLog.shift();
 }
 
 /* ---------- PROFILE ---------- */
@@ -4270,9 +4539,10 @@ function renderProfile(){
         </div>
         <h4 style="font-size:13px;margin:20px 0 10px;color:var(--gold)"><i class="fas fa-lock"></i> Security</h4>
         <div class="form-grid">
-          <div class="form-group"><label>Current Password</label><input class="form-control" id="pf-curpw" type="password" placeholder="Needed to change email or password"></div>
-          <div class="form-group"><label>New Password</label><input class="form-control" id="pf-newpw" type="password" placeholder="Minimum 8 characters"></div>
+          <div class="form-group"><label>Current Password</label><input class="form-control" id="pf-curpw" type="password" placeholder="Leave blank to keep current"></div>
+          <div class="form-group"><label>New Password</label><input class="form-control" id="pf-newpw" type="password" placeholder="Minimum 6 characters"></div>
           <div class="form-group"><label>Confirm New Password</label><input class="form-control" id="pf-confpw" type="password"></div>
+          <div class="form-group"><label style="display:flex;align-items:center;gap:8px;margin-top:24px"><input type="checkbox" id="pf-2fa" ${u.twoFactor?'checked':''}> Enable Two-Factor Authentication (demo)</label></div>
         </div>
         <div class="action-row">
           <button type="submit" class="btn btn-gold"><i class="fas fa-floppy-disk"></i> Save Changes</button>
@@ -4284,17 +4554,37 @@ function renderProfile(){
 }
 async function saveProfile(e){
   e.preventDefault();
-  const np = $('#pf-newpw').value;
-  if(np && np!==$('#pf-confpw').value){ toast('New passwords do not match.','error'); return; }
-  try{
-    const out = await api('/api/profile',{name:$('#pf-name').value, email:$('#pf-email').value, phone:$('#pf-phone').value,
-      company:$('#pf-company').value,
-      billing:{address:$('#pf-address').value,city:$('#pf-city').value,country:$('#pf-country').value},
-      notifPrefs:{email:$('#pf-emailnotif').checked,sms:$('#pf-smsnotif').checked,push:$('#pf-pushnotif').checked},
-      avatar:await pickFile($('#pf-avatar')), currentPassword:$('#pf-curpw').value, newPassword:np });
-    rememberCustomer(out.user);
-    toast('Profile updated.'); navigate('profile');
-  }catch(err){ toast(err.message,'error'); }
+  const u = currentUser();
+  const name = $('#pf-name').value.trim();
+  const email = $('#pf-email').value.trim();
+  const phone = $('#pf-phone').value.trim();
+  if(!name || !email || !phone){ toast('Name, email and phone are required.','error'); return; }
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ toast('Enter a valid email address.','error'); return; }
+  if(state.users.some(x=>x.id!==u.id && x.email.toLowerCase()===email.toLowerCase())){ toast('Email already in use.','error'); return; }
+  const accounts = siteUsers();
+  const account = accounts.find(x=>(x.email||'').toLowerCase()===u.email.toLowerCase());
+  if(accounts.some(x=>x!==account && (x.email||'').toLowerCase()===email.toLowerCase())){ toast('Email already in use.','error'); return; }
+  const cur = $('#pf-curpw').value, np = $('#pf-newpw').value, cf = $('#pf-confpw').value;
+  if(np){
+    if(np.length<6){ toast('New password must be at least 6 characters.','error'); return; }
+    if(np!==cf){ toast('New passwords do not match.','error'); return; }
+    if(!account || cur!==account.password){ toast('Current password is incorrect.','error'); return; }
+  }
+  u.name=name; u.email=email; u.phone=phone; u.company=$('#pf-company').value.trim();
+  u.billing = {address:$('#pf-address').value.trim(),city:$('#pf-city').value.trim(),country:$('#pf-country').value.trim()||'Kenya'};
+  u.notifPrefs = {email:$('#pf-emailnotif').checked,sms:$('#pf-smsnotif').checked,push:$('#pf-pushnotif').checked};
+  u.twoFactor = $('#pf-2fa').checked;
+  const avatarFile = $('#pf-avatar').files?.[0];
+  if(avatarFile){ const data = await readFile(avatarFile); if(data?.dataUrl) u.avatar = data.dataUrl; }
+  if(account){
+    account.name=name; account.email=email; if(np) account.password=np;
+    localStorage.setItem('ebeltechs_users', JSON.stringify(accounts));
+    localStorage.setItem('ebeltechs_customer_email', email);
+    localStorage.setItem('ebeltechs_customer_name', name);
+    checkCustomerAuth();
+  }
+  saveState(); renderTopbar(); renderProfile();
+  toast('Profile updated successfully.');
 }
 
 /* ---------- SUPPORT ---------- */
@@ -4348,17 +4638,199 @@ function renderSupport(){
 function openWhatsApp(){
   window.open('https://wa.me/254758992636?text='+encodeURIComponent('Hello EBELTECHS GRAPHIX, I need support with my customer dashboard.'),'_blank');
 }
-async function submitSupport(e){
+function submitSupport(e){
   e.preventDefault();
-  if(await send('/api/support',{subject:$('#supSubject').value, category:$('#supCategory').value, message:$('#supMessage').value})){
-    e.target.reset(); toast('Support request submitted.');
+  const u = currentUser();
+  const subject = $('#supSubject').value.trim();
+  const message = $('#supMessage').value.trim();
+  if(!subject || !message){ toast('Please complete subject and message.','error'); return; }
+  state.tickets = state.tickets || [];
+  state.tickets.push({id:uid('t'),userId:u.id,subject,category:$('#supCategory').value,message,status:'open',createdAt:now()});
+  addNotification(u.id,'message','Support Request Submitted',`Your support request "${subject}" has been received.`,null);
+  saveState(); updateBadges();
+  $('#supSubject').value=''; $('#supMessage').value='';
+  toast('Support request submitted. We will respond within 24 hours.');
+}
+
+/* ---------- ADMIN DEMO (synchronization simulation) ---------- */
+function renderAdmin(){
+  const projects = state.projects.filter(p=>p.userId===state.session?.userId);
+  if(!state.adminSelectedProjectId || !projects.some(p=>p.id===state.adminSelectedProjectId)){
+    state.adminSelectedProjectId = projects[0]?.id || null;
   }
+  const sel = projects.find(p=>p.id===state.adminSelectedProjectId);
+  const pendingPays = state.payments.filter(p=>p.status==='pending_verification');
+  $('#content').innerHTML = `
+    <div class="card">
+      <div class="card-title"><h3>Administrator Demo Panel</h3>
+        <button class="btn btn-danger btn-sm" onclick="resetDemoData()"><i class="fas fa-rotate-left"></i> Reset Demo Data</button></div>
+      <div class="admin-banner"><i class="fas fa-flask"></i> This panel simulates the EBELTECHS GRAPHIX administration dashboard. Actions here update the customer dashboard in real time (localStorage).</div>
+      <div class="admin-grid">
+        <div class="card">
+          <div class="card-title"><h3>Project Management</h3></div>
+          <div class="form-group"><label>Select Project</label>
+            <select class="form-control" id="adminProjectSelect" onchange="state.adminSelectedProjectId=this.value;renderAdmin()">
+              ${projects.map(p=>`<option value="${p.id}" ${p.id===state.adminSelectedProjectId?'selected':''}>${escapeHtml(p.title)} (${escapeHtml(p.ref)})</option>`).join('')}
+            </select></div>
+          <div class="form-group"><label>Project Status</label>
+            <select class="form-control" id="adminStatusSelect">
+              ${['Pending Review','Awaiting Quotation','Awaiting Customer Approval','In Progress','Under Revision','Completed','Cancelled'].map(s=>`<option ${sel?.status===s?'selected':''}>${s}</option>`).join('')}
+            </select></div>
+          <button class="btn btn-gold btn-sm btn-block" onclick="adminUpdateStatusFromUI()"><i class="fas fa-arrows-rotate"></i> Update Status & Notify Customer</button>
+          <div class="form-group" style="margin-top:14px"><label>Assign Designer</label>
+            <select class="form-control" id="adminDesignerSelect">
+              ${['Unassigned','James K.','Faith W.','Brian O.','Admin'].map(d=>`<option ${sel?.designer===d?'selected':''}>${d}</option>`).join('')}
+            </select></div>
+          <button class="btn btn-ghost btn-sm btn-block" onclick="adminAssignDesignerFromUI()"><i class="fas fa-user-pen"></i> Assign Designer</button>
+          <div class="form-group" style="margin-top:14px"><label>Progress: <span id="adminProgressVal">${sel?.progress||0}%</span></label>
+            <input type="range" id="adminProgressRange" min="0" max="100" value="${sel?.progress||0}" style="width:100%" oninput="$('#adminProgressVal').textContent=this.value+'%'"></div>
+          <button class="btn btn-ghost btn-sm btn-block" onclick="adminUpdateProgressFromUI()"><i class="fas fa-chart-line"></i> Update Progress</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><h3>Prepare Quotation</h3></div>
+          <div class="form-group"><label>Service Description</label>
+            <input class="form-control" id="adminQDesc" placeholder="e.g. Logo Design Package"></div>
+          <div class="form-grid">
+            <div class="form-group"><label>Quantity</label><input class="form-control" id="adminQQty" type="number" value="1" min="1"></div>
+            <div class="form-group"><label>Unit Price (KSh)</label><input class="form-control" id="adminQRate" type="number" value="25000" min="1"></div>
+          </div>
+          <div class="form-group"><label>Payment Terms</label>
+            <input class="form-control" id="adminQTerms" value="50% deposit, 50% on delivery"></div>
+          <button class="btn btn-gold btn-sm btn-block" onclick="adminCreateQuotationFromUI()"><i class="fas fa-file-invoice-dollar"></i> Send Quotation to Customer</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><h3>Send Message</h3></div>
+          <div class="form-group"><label>Message to Customer</label>
+            <textarea class="form-control" id="adminMsgText" placeholder="Type update message..."></textarea></div>
+          <button class="btn btn-gold btn-sm btn-block" onclick="adminSendMessageFromUI()"><i class="fas fa-paper-plane"></i> Send as Admin</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><h3>Upload Design File</h3></div>
+          <div class="form-group"><label>File Category</label>
+            <select class="form-control" id="adminFileCategory">
+              <option>Work in Progress</option><option>Design Previews</option>
+              <option>Approved Designs</option><option>Final Deliverables</option>
+            </select></div>
+          <div class="form-group"><label>Choose File</label>
+            <input class="form-control" type="file" id="adminFileInput" accept="image/*,.pdf"></div>
+          <button class="btn btn-gold btn-sm btn-block" onclick="adminUploadFromUI()"><i class="fas fa-cloud-arrow-up"></i> Upload & Notify Customer</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <div class="card-title"><h3>Pending Payment Verifications</h3></div>
+        ${pendingPays.length?pendingPays.map(p=>{
+          const proj = state.projects.find(x=>x.id===p.projectId);
+          return `<div class="pending-pay">
+            <div><b style="color:var(--gold)">${escapeHtml(p.ref)}</b> · ${escapeHtml(proj?.title||'—')} · ${fmtMoney(p.amount)} · ${escapeHtml(p.phone||'')}</div>
+            <button class="btn btn-gold btn-sm" onclick="adminVerifyPayment('${p.id}')"><i class="fas fa-check"></i> Verify Payment</button>
+          </div>`;
+        }).join(''):'<div style="font-size:11px;color:var(--muted)">No pending payments to verify.</div>'}
+      </div>
+    </div>
+  `;
+}
+function adminUpdateStatusFromUI(){
+  const id = $('#adminProjectSelect').value;
+  const status = $('#adminStatusSelect').value;
+  adminUpdateStatus(id,status);
+}
+function adminUpdateStatus(projectId,newStatus){
+  const p = state.projects.find(x=>x.id===projectId); if(!p) return;
+  p.status = newStatus;
+  p.progress = statusProgress(newStatus);
+  ensureTimeline(p);
+  const doneMap = {'Pending Review':1,'Awaiting Quotation':2,'Awaiting Customer Approval':3,'In Progress':5,'Under Revision':7,'Completed':10,'Cancelled':1};
+  const done = doneMap[newStatus] || 1;
+  p.timeline = TIMELINE_STEPS.map((s,i)=>({step:s,done:i<done,date:i<done?(p.timeline[i]?.date||now()):null}));
+  addNotification(p.userId,'status','Project Status Updated',`Your project "${p.title}" is now ${newStatus}.`,p.id);
+  addActivity('Admin updated status: '+p.title+' → '+newStatus);
+  saveState(); updateBadges(); renderAdmin();
+  toast('Status updated to '+newStatus+'. Customer notified.');
+}
+function adminAssignDesignerFromUI(){
+  const id = $('#adminProjectSelect').value;
+  const p = state.projects.find(x=>x.id===id); if(!p) return;
+  p.designer = $('#adminDesignerSelect').value;
+  addNotification(p.userId,'status','Designer Assigned',`${p.designer} has been assigned to "${p.title}".`,p.id);
+  saveState(); renderAdmin(); toast('Designer assigned.');
+}
+function adminUpdateProgressFromUI(){
+  const id = $('#adminProjectSelect').value;
+  const p = state.projects.find(x=>x.id===id); if(!p) return;
+  p.progress = Number($('#adminProgressRange').value);
+  addNotification(p.userId,'status','Project Progress Updated',`Progress on "${p.title}" is now ${p.progress}%.`,p.id);
+  saveState(); renderAdmin(); toast('Progress updated to '+p.progress+'%.');
+}
+function adminCreateQuotationFromUI(){
+  const id = $('#adminProjectSelect').value;
+  const p = state.projects.find(x=>x.id===id); if(!p) return;
+  const desc = $('#adminQDesc').value.trim();
+  const qty = Number($('#adminQQty').value)||1;
+  const rate = Number($('#adminQRate').value)||0;
+  const terms = $('#adminQTerms').value.trim() || '50% deposit, 50% on delivery';
+  if(!desc || rate<=0){ toast('Enter a description and valid unit price.','error'); return; }
+  const total = qty*rate;
+  const num = 'EBG-Q-'+new Date().getFullYear()+'-'+String(state.quotations.length+1).padStart(3,'0');
+  const q = {id:uid('q'),number:num,projectId:id,userId:p.userId,
+    items:[{desc,qty,rate,amount:total}],total,issuedDate:now(),expiryDate:now()+14*day,terms,status:'pending'};
+  state.quotations.push(q);
+  p.status='Awaiting Customer Approval'; p.progress=25; p.quotationId=q.id; ensureTimeline(p);
+  p.timeline = TIMELINE_STEPS.map((s,i)=>({step:s,done:i<3,date:i<3?(p.timeline[i]?.date||now()):null}));
+  addNotification(p.userId,'quotation','Quotation Available',`A quotation for "${p.title}" is ready for your review.`,p.id);
+  addActivity('Quotation prepared: '+num);
+  saveState(); updateBadges(); renderAdmin();
+  toast('Quotation sent to customer.');
+}
+function adminSendMessageFromUI(){
+  const id = $('#adminProjectSelect').value;
+  const p = state.projects.find(x=>x.id===id); if(!p) return;
+  const text = $('#adminMsgText').value.trim();
+  if(!text){ toast('Enter a message.','error'); return; }
+  addMessage(p.userId,p.id,'admin',text);
+  addNotification(p.userId,'message','New Message from Design Team',`You have a new message about "${p.title}".`,p.id);
+  $('#adminMsgText').value='';
+  saveState(); updateBadges(); renderAdmin();
+  toast('Message sent to customer.');
+}
+async function adminUploadFromUI(){
+  const id = $('#adminProjectSelect').value;
+  const p = state.projects.find(x=>x.id===id); if(!p) return;
+  const cat = $('#adminFileCategory').value;
+  const file = $('#adminFileInput').files?.[0];
+  if(!file){ toast('Choose a file to upload.','error'); return; }
+  const data = await readFile(file);
+  if(!data){ toast('Could not read file.','error'); return; }
+  state.files.push({id:uid('f'),projectId:p.id,userId:p.userId,name:data.name,category:cat,
+    type:data.type,size:data.size,dataUrl:data.dataUrl,uploadedAt:now()});
+  addNotification(p.userId,'file','New Design File',`A new ${cat.toLowerCase()} file has been uploaded for "${p.title}".`,p.id);
+  saveState(); updateBadges(); renderAdmin();
+  toast('File uploaded and customer notified.');
+}
+function adminVerifyPayment(pid){
+  const pay = state.payments.find(p=>p.id===pid); if(!pay) return;
+  if(pay.status!=='pending_verification'){ toast('Payment is not pending.','error'); return; }
+  pay.status='verified'; pay.verifiedAt=now();
+  pay.receiptNo = 'RCPT-'+String(state.payments.filter(p=>p.status==='verified').length+1).padStart(3,'0');
+  addNotification(pay.userId,'payment','Payment Verified',`Your payment of ${fmtMoney(pay.amount)} has been verified. Receipt ${pay.receiptNo} is available.`,pay.projectId);
+  addActivity('Payment verified: '+pay.ref);
+  saveState(); updateBadges(); renderAdmin();
+  toast('Payment verified. Receipt generated.');
+}
+function resetDemoData(){
+  confirmDialog('Reset Demo Data','This will restore the original demo data and log you back in as the demo customer. Continue?',()=>{
+    localStorage.removeItem(STORAGE_KEY);
+    location.reload();
+  });
 }
 
 /* ---------- BOOT ---------- */
 
 
-Object.assign(window,{statusProgress,statusClass,currentUser,toast,openModal,closeModal,confirmDialog,confirmYes,readFile,logout,navigate,toggleSidebar,closeSidebar,filterProjects,searchProjects,requestService,upgradePlan,updateBadges,renderTopbar,renderDashboard,openRatingInfo,buildActivityChart,projectCardHtml,timeAgo,renderNewProject,submitNewProject,emailProject,renderProjects,projectCardFullHtml,ensureTimeline,renderTrack,renderServices,renderQuotations,viewQuotation,downloadQuotationPDF,acceptQuotation,declineQuotation,requestClarification,sendClarification,getVerifiedPaid,projectBalance,getOutstandingTotal,renderPayments,openPaymentModal,updatePayAmount,submitPayment,downloadInvoiceModal,generateInvoicePDF,downloadReceiptPDF,renderMessages,previewAttachmentName,sendMessageFromUI,downloadDataUrl,renderFiles,previewFile,downloadFile,openUploadReferenceModal,uploadReferenceFromModal,renderRevision,submitRevision,renderNotifications,notifIcon,markNotificationRead,markAllNotificationsRead,openNotification,renderProfile,saveProfile,renderSupport,openWhatsApp,submitSupport,$});
+Object.assign(window,{statusProgress,statusClass,currentUser,toast,openModal,closeModal,confirmDialog,confirmYes,saveState,hashPassword,readFile,svgDataUrl,buildTimeline,seedState,logout,navigate,toggleSidebar,closeSidebar,filterProjects,searchProjects,requestService,upgradePlan,updateBadges,renderTopbar,renderDashboard,openRatingInfo,buildActivityChart,projectCardHtml,timeAgo,renderNewProject,submitNewProject,emailProject,renderProjects,projectCardFullHtml,ensureTimeline,renderTrack,renderServices,renderQuotations,viewQuotation,downloadQuotationPDF,acceptQuotation,declineQuotation,requestClarification,sendClarification,getVerifiedPaid,projectBalance,getOutstandingTotal,renderPayments,openPaymentModal,updatePayAmount,submitPayment,downloadInvoiceModal,generateInvoicePDF,downloadReceiptPDF,renderMessages,previewAttachmentName,sendMessageFromUI,addMessage,downloadDataUrl,renderFiles,previewFile,downloadFile,openUploadReferenceModal,uploadReferenceFromModal,renderRevision,submitRevision,renderNotifications,notifIcon,markNotificationRead,markAllNotificationsRead,openNotification,addNotification,addActivity,renderProfile,saveProfile,renderSupport,openWhatsApp,submitSupport,renderAdmin,adminUpdateStatusFromUI,adminUpdateStatus,adminAssignDesignerFromUI,adminUpdateProgressFromUI,adminCreateQuotationFromUI,adminSendMessageFromUI,adminUploadFromUI,adminVerifyPayment,resetDemoData,$});
 Object.defineProperty(window,'state',{get:()=>state,configurable:true});
 window.openDashboard=open_;
 })();
@@ -4802,7 +5274,7 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
                 if (!v) return nlSetField(inputId, false, 'Please enter your password.');
             } else if (kind === 'password-new') {
                 if (!v) return nlSetField(inputId, false, 'Please create a password.');
-                if (v.length < 8) return nlSetField(inputId, false, 'Password must be at least 8 characters.');
+                if (v.length < 6) return nlSetField(inputId, false, 'Password must be at least 6 characters.');
             }
             return nlSetField(inputId, true);
         }
@@ -4857,67 +5329,92 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
             }
         }
 
-        async function authRequest(url, body) {
-            const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-            const out = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(out.error || 'Could not reach the server. Please try again.');
-            return out;
-        }
-        function rememberCustomer(user) {
-            localStorage.setItem('ebeltechs_customer_session', 'true');
-            localStorage.setItem('ebeltechs_customer_name', user.name);
-            localStorage.setItem('ebeltechs_customer_email', user.email);
-            checkCustomerAuth();
-        }
-        function forgetCustomer() {
-            ['session', 'name', 'email'].forEach(k => localStorage.removeItem('ebeltechs_customer_' + k));
-            checkCustomerAuth();
-        }
-        async function handleCustomerSignup(e) {
+        function handleCustomerSignup(e) {
             e.preventDefault();
             const form = e.target;
             nlMessage('signup-msg', '');
+
             const okName  = nlValidate('signup-name', 'name');
             const okEmail = nlValidate('signup-email', 'email');
             const okPass  = nlValidate('signup-password', 'password-new');
             if (!(okName && okEmail && okPass)) { nlShake(); return; }
+
+            const name = document.getElementById('signup-name').value.trim();
+            const email = document.getElementById('signup-email').value.trim();
+            const password = document.getElementById('signup-password').value;
+
+            let users = JSON.parse(localStorage.getItem('ebeltechs_users')) || [];
+            if (users.find(u => (u.email || '').toLowerCase() === email.toLowerCase())) {
+                nlMessage('signup-msg', 'An account with this email already exists. Please log in.', 'bad');
+                nlShake();
+                setTimeout(() => {
+                    toggleAuthTab('login');
+                    document.getElementById('login-email').value = email;
+                    nlValidate('login-email', 'email');
+                    document.getElementById('login-password').focus();
+                }, 1200);
+                return;
+            }
+
             nlLoading(form, true);
-            try {
-                const { user } = await authRequest('/api/auth/register', {
-                    name: document.getElementById('signup-name').value,
-                    email: document.getElementById('signup-email').value,
-                    password: document.getElementById('signup-password').value
-                });
-                rememberCustomer(user);
-                form.reset();
-                form.querySelectorAll('.nl-field').forEach(f => f.classList.remove('valid', 'invalid'));
-                toggleAuthTab('login');
-                router('workspace');
-            } catch (err) { nlMessage('signup-msg', err.message, 'bad'); nlShake(); }
-            nlLoading(form, false);
+            setTimeout(() => {
+                users.push({ name, email, password });
+                localStorage.setItem('ebeltechs_users', JSON.stringify(users));
+                localStorage.setItem('ebeltechs_customer_session', 'true');
+                localStorage.setItem('ebeltechs_customer_name', name);
+                localStorage.setItem('ebeltechs_customer_email', email);
+                nlMessage('signup-msg', 'Account created! Welcome to EBELTECHS.', 'ok');
+                checkCustomerAuth();
+                setTimeout(() => {
+                    nlLoading(form, false);
+                    form.reset();
+                    form.querySelectorAll('.nl-field').forEach(f => f.classList.remove('valid', 'invalid'));
+                    toggleAuthTab('login');   // next visit opens on the Login tab
+                    router('workspace');
+                }, 900);
+            }, 600);
         }
 
-        async function handleCustomerLogin(e) {
+        function handleCustomerLogin(e) {
             e.preventDefault();
             const form = e.target;
             nlMessage('login-msg', '');
+
             const okEmail = nlValidate('login-email', 'email');
             const okPass  = nlValidate('login-password', 'password-login');
             if (!(okEmail && okPass)) { nlShake(); return; }
+
             const email = document.getElementById('login-email').value.trim();
+            const password = document.getElementById('login-password').value;
+
             nlLoading(form, true);
-            try {
-                const { user } = await authRequest('/api/auth/login', { email, password: document.getElementById('login-password').value });
-                try {
-                    if (document.getElementById('login-remember').checked) localStorage.setItem(NL_REMEMBER_KEY, email);
-                    else localStorage.removeItem(NL_REMEMBER_KEY);
-                } catch (_) {}
-                rememberCustomer(user);
-                document.getElementById('login-password').value = '';
-                form.querySelectorAll('.nl-field').forEach(f => f.classList.remove('valid', 'invalid'));
-                router('workspace');
-            } catch (err) { nlMessage('login-msg', err.message, 'bad'); nlShake(); }
-            nlLoading(form, false);
+            setTimeout(() => {
+                let users = JSON.parse(localStorage.getItem('ebeltechs_users')) || [];
+                const validUser = users.find(u => (u.email || '').toLowerCase() === email.toLowerCase() && u.password === password);
+
+                if (validUser) {
+                    try {
+                        if (document.getElementById('login-remember').checked) localStorage.setItem(NL_REMEMBER_KEY, email);
+                        else localStorage.removeItem(NL_REMEMBER_KEY);
+                    } catch (_) {}
+                    localStorage.setItem('ebeltechs_customer_session', 'true');
+                    localStorage.setItem('ebeltechs_customer_name', validUser.name);
+                    localStorage.setItem('ebeltechs_customer_email', validUser.email);
+                    nlMessage('login-msg', 'Login successful! Redirecting…', 'ok');
+                    checkCustomerAuth();
+                    setTimeout(() => {
+                        nlLoading(form, false);
+                        document.getElementById('login-password').value = '';
+                        form.querySelectorAll('.nl-field').forEach(f => f.classList.remove('valid', 'invalid'));
+                        toggleAuthTab('login');
+                        router('workspace');
+                    }, 700);
+                } else {
+                    nlLoading(form, false);
+                    nlMessage('login-msg', 'Invalid email or password. Please try again.', 'bad');
+                    nlShake();
+                }
+            }, 500);
         }
 
         /* prefill remembered email + live validation + button ripple */
@@ -4958,10 +5455,11 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
             });
         })();
 
-        async function logoutCustomer() {
-            try { await authRequest('/api/auth/logout', {}); }
-            catch (_) { alert('Could not reach the server, so you are still logged in. Please try again.'); return; }
-            forgetCustomer();
+        function logoutCustomer() {
+            localStorage.removeItem('ebeltechs_customer_session');
+            localStorage.removeItem('ebeltechs_customer_name');
+            localStorage.removeItem('ebeltechs_customer_email');
+            checkCustomerAuth();
             router('home');
         }
 
@@ -5146,20 +5644,10 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
             window.scrollTo({ top: document.getElementById('quote').offsetTop, behavior: 'smooth' });
         }
 
-        function saveEnquiry(type, fields) {
-            fetch('/api/enquiries', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ type, fields }), keepalive: true }).catch(() => {});
-        }
-        function quoteFields() {
-            const f = {};
-            ['name', 'email', 'phone', 'service', 'title', 'desc', 'budget', 'deadline'].forEach(k => f[k] = document.getElementById('q-' + k).value);
-            return f;
-        }
         function submitViaWhatsApp(e) {
             e.preventDefault();
             const form = document.getElementById('quote-form');
             if (!form.reportValidity()) return;
-            saveEnquiry('quote', quoteFields());
 
             const name = document.getElementById('q-name').value;
             const email = document.getElementById('q-email').value;
@@ -5193,7 +5681,6 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
             e.preventDefault();
             const form = document.getElementById('quote-form');
             if (!form.reportValidity()) return;
-            saveEnquiry('quote', quoteFields());
 
             const btn = document.getElementById('btn-email');
             const originalText = btn.innerHTML;
@@ -5236,7 +5723,6 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
             e.preventDefault();
             const form = document.getElementById('quote-form');
             if (!form.reportValidity()) return;
-            saveEnquiry('quote', quoteFields());
 
             const name = document.getElementById('q-name').value;
             const email = document.getElementById('q-email').value;
@@ -5310,7 +5796,6 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
             msg += `*M-Pesa Code:* ${mpesaCode}%0A%0A`;
             msg += `Please verify the payment and confirm my order.`;
 
-            saveEnquiry('order', { product: currentProduct.name, price: currentProduct.price, name: customerName, mpesaCode });
             window.open(`https://wa.me/254758992636?text=${msg}`, '_blank');
 
             closeCheckout();
@@ -5567,8 +6052,6 @@ Logo settings: rotation ${logoState.rot}°, scale ${logoState.scale}%, hue ${log
         document.addEventListener('DOMContentLoaded', () => {
             lucide.createIcons();
             checkCustomerAuth();
-            localStorage.removeItem('ebeltechs_users'); // remove old browser-only accounts
-            fetch('/api/me').then(r => r.json()).then(({ user }) => user ? rememberCustomer(user) : forgetCustomer()).catch(() => {});
             loadProjects();
             generatePalette();
             updateTypography();
